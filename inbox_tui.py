@@ -142,6 +142,10 @@ def entry_lines(message, width):
     states = f"  PUBLIC: {state_label(message.get('public_state')):<12} PRIVATE: {state_label(message.get('private_state'))}"
     if message.get("ticket_id"):
         states += f"   {core.printable(message['ticket_id'], 64)}"
+    if message.get("handled_by"):
+        # Shown only: nostr-agent's handling marker is set by whoever took the
+        # message over, never by opening it here.
+        states += f"   → {core.printable(message['handled_by'], 64)}"
     return [clip(first, width), second, clip(states, width)]
 
 
@@ -158,6 +162,8 @@ def detail_lines(message, width):
     state = f"Public: {state_label(message.get('public_state'))}   Private: {state_label(message.get('private_state'))}"
     if message.get("ticket_id"):
         state += f"   Ticket: {core.printable(message['ticket_id'], 64)}"
+    if message.get("handled_by"):
+        state += f"   Handled by: {core.printable(message['handled_by'], 64)}"
     header.append(state)
     lines = [clip(line, width) for line in header]
     if message.get("ref"):
