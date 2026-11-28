@@ -29,8 +29,25 @@ class RenderTest(unittest.TestCase):
     def test_handling_marker_is_shown_in_the_list_and_details(self):
         entry = message("1" * 64, private_state="read", handled_by="desk:monitoring")
         self.assertIn("→ desk:monitoring", tui.entry_lines(entry, 80)[2])
-        self.assertTrue(any("Handled by: desk:monitoring" in line for line in tui.detail_lines(entry, 80)))
+        self.assertIn("Handled by: desk:monitoring", tui.detail_lines(entry, 80))
         self.assertNotIn("→", tui.entry_lines(message("1" * 64), 80)[2])
+
+    def test_long_ticket_never_hides_the_handler(self):
+        entry = message("1" * 64, public_state="in_progress", private_state="in_progress",
+                        ticket_id="T" * 64, handled_by="desk:monitoring")
+        for width in (40, 60, 80):
+            states = tui.entry_lines(entry, width)[2]
+            self.assertLessEqual(tui.display_width(states), width)
+            self.assertIn("→", states, width)
+        self.assertTrue(tui.entry_lines(entry, 80)[2].endswith("→ desk:monitoring"))
+        long_handler = message("1" * 64, ticket_id="T" * 64, handled_by="h" * 64)
+        for width in (20, 33, 80):
+            lines = tui.detail_lines(long_handler, width)
+            self.assertTrue(any(line.startswith("Handled by:") for line in lines), width)
+            for line in lines:
+                self.assertLessEqual(tui.display_width(line), width, repr(line))
+        detail = tui.detail_lines(long_handler, 80)
+        self.assertIn("Handled by: " + "h" * 64, detail)
 
     def test_unread_marker_and_missing_private_state(self):
         lines = tui.entry_lines(message("1" * 64), 60)
