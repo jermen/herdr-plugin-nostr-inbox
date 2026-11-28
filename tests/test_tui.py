@@ -111,8 +111,8 @@ class PopupSmokeTest(unittest.TestCase):
         """Waits for the popup to exit while reading its output. curses restores the
         terminal with tcsetattr(TCSADRAIN) on exit, which blocks until the output is
         read; a plain waitpid deadlocks once the pty buffer is full (small on macOS)."""
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             pid, status = os.waitpid(self.pid, os.WNOHANG)
             if pid:
                 return status
