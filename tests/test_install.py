@@ -53,6 +53,22 @@ class CandidateTest(unittest.TestCase):
         self.assertEqual(parsed["ui"]["agent_panel_sort"], "priority")
         self.assertNotIn("nostr-index", install.strip_managed(old))
 
+    def test_keeps_entries_other_plugins_added_to_the_array(self):
+        other = ('  # >>> desks tab bar entry\n'
+                 '  { type = "command", command = "python3 /x/desks.py tabbar", interval_seconds = 10, timeout_seconds = 5 },\n'
+                 '  # <<< desks tab bar entry\n')
+        once = apply('[ui]\nagent_panel_sort = "priority"\n')
+        shared = once.replace("tab_bar_right = [\n", "tab_bar_right = [\n" + other, 1)
+        again = apply(shared)
+        self.assertEqual(again, shared)  # reinstalling keeps it, in place
+        commands = [e["command"] for e in tomllib.loads(again)["ui"]["tab_bar_right"]]
+        self.assertEqual(commands, ["python3 /x/desks.py tabbar", COMMAND])
+        removed = install.strip_managed(again)  # uninstalling leaves it in a plain array
+        self.assertNotIn("nostr-inbox", removed)
+        self.assertIn("# >>> desks tab bar entry", removed)
+        self.assertEqual([e["command"] for e in tomllib.loads(removed)["ui"]["tab_bar_right"]],
+                         ["python3 /x/desks.py tabbar"])
+
     def test_adds_ui_table_after_existing_sub_tables(self):
         before = "[ui.sidebar.agents]\nrow_gap = 0\n"
         parsed = tomllib.loads(apply(before))

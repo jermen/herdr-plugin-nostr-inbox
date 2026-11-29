@@ -68,11 +68,12 @@ def key_block(key):
     )
 
 
-def bar_block(command, interval, timeout):
+def bar_block(command, interval, timeout, others=""):
     start, end = BAR_BLOCK
     return (
         f"{start}\n"
         "tab_bar_right = [\n"
+        f"{others}"
         f'  {{ type = "command", command = {toml_string(command)}, '
         f"interval_seconds = {interval}, timeout_seconds = {timeout} }},\n"
         "]\n"
@@ -95,7 +96,38 @@ def remove_block(text, block):
     return "".join(kept)
 
 
-def strip_managed(text):
+def other_entries(text):
+    """Entries other plugins added to our tab_bar_right array, each between its own
+    '# >>> ...' and '# <<< ...' marker lines (one TOML array can't be split between
+    blocks): kept, markers included, whenever this block is rewritten or removed."""
+    starts = {BAR_BLOCK[0]} | {b[0] for b in LEGACY_BLOCKS if "tab bar" in b[0]}
+    ends = {BAR_BLOCK[1]} | {b[1] for b in LEGACY_BLOCKS if "tab bar" in b[1]}
+    kept, inside, depth = [], False, 0
+    for line in text.splitlines(keepends=True):
+        mark = line.strip()
+        if mark in starts:
+            inside = True
+        elif inside and mark in ends:
+            inside = False
+        elif inside and (depth or mark.startswith("# >>> ")):
+            kept.append(line)
+            depth += 1 if mark.startswith("# >>> ") else -1 if mark.startswith("# <<< ") else 0
+    return "".join(kept)
+
+
+def strip_managed(text, keep_others=True):
+    """The config without our blocks. Other plugins' entries in our tab_bar_right
+    array stay, in a plain array in place of our block, unless keep_others is off."""
+    others = other_entries(text) if keep_others else ""
+    if others:
+        lines, out, inside = text.splitlines(keepends=True), [], False
+        bar_starts = {BAR_BLOCK[0]} | {b[0] for b in LEGACY_BLOCKS if "tab bar" in b[0]}
+        for line in lines:
+            if line.strip() in bar_starts and not inside:
+                out.append("tab_bar_right = [\n" + others + "]\n")
+                inside = True
+            out.append(line)
+        text = "".join(out)
     for block in (KEY_BLOCK, BAR_BLOCK, *LEGACY_BLOCKS):
         text = remove_block(text, block)
     return text
@@ -120,7 +152,8 @@ def candidate(text, key="prefix+m", command=None, interval=120, timeout=60):
     """The config with both managed blocks (re)inserted; refuses to touch
     settings it does not own."""
     command = command or status_command()
-    text = strip_managed(text)
+    others = other_entries(text)
+    text = strip_managed(text, keep_others=False)
     # Trailing blank lines are normalized so that reinstalling is idempotent.
     text = text.rstrip("\n") + "\n" if text.strip() else ""
     try:
@@ -139,9 +172,9 @@ def candidate(text, key="prefix+m", command=None, interval=120, timeout=60):
     header = next((i for i, line in enumerate(lines) if line.split("#", 1)[0].strip() == "[ui]"), None)
     if header is None:
         # A [ui] header after [ui.*] sub-tables is valid TOML.
-        text += ("\n" if text else "") + "[ui]\n" + bar_block(command, interval, timeout)
+        text += ("\n" if text else "") + "[ui]\n" + bar_block(command, interval, timeout, others)
     else:
-        lines.insert(header + 1, bar_block(command, interval, timeout))
+        lines.insert(header + 1, bar_block(command, interval, timeout, others))
         text = "".join(lines)
     text += "\n" + key_block(key)
 
