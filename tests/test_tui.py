@@ -26,6 +26,29 @@ class RenderTest(unittest.TestCase):
         for line in lines:
             self.assertLessEqual(tui.display_width(line), 60)
 
+    def test_handling_marker_is_shown_in_the_list_and_details(self):
+        entry = message("1" * 64, private_state="read", handled_by="desk:monitoring")
+        self.assertIn("→ desk:monitoring", tui.entry_lines(entry, 80)[2])
+        self.assertIn("Handled by: desk:monitoring", tui.detail_lines(entry, 80))
+        self.assertNotIn("→", tui.entry_lines(message("1" * 64), 80)[2])
+
+    def test_long_ticket_never_hides_the_handler(self):
+        entry = message("1" * 64, public_state="in_progress", private_state="in_progress",
+                        ticket_id="T" * 64, handled_by="desk:monitoring")
+        for width in (40, 60, 80):
+            states = tui.entry_lines(entry, width)[2]
+            self.assertLessEqual(tui.display_width(states), width)
+            self.assertIn("→", states, width)
+        self.assertTrue(tui.entry_lines(entry, 80)[2].endswith("→ desk:monitoring"))
+        long_handler = message("1" * 64, ticket_id="T" * 64, handled_by="h" * 64)
+        for width in (20, 33, 80):
+            lines = tui.detail_lines(long_handler, width)
+            self.assertTrue(any(line.startswith("Handled by:") for line in lines), width)
+            for line in lines:
+                self.assertLessEqual(tui.display_width(line), width, repr(line))
+        detail = tui.detail_lines(long_handler, 80)
+        self.assertIn("Handled by: " + "h" * 64, detail)
+
     def test_unread_marker_and_missing_private_state(self):
         lines = tui.entry_lines(message("1" * 64), 60)
         self.assertTrue(lines[0].startswith("●"))
@@ -107,6 +130,23 @@ class PopupSmokeTest(unittest.TestCase):
                     break
         self.fail(f"timed out; calls={self.fake.calls()} output tail={self.output[-400:]!r}")
 
+    def wait_exit(self, timeout=10):
+        """Waits for the popup to exit while reading its output. curses restores the
+        terminal with tcsetattr(TCSADRAIN) on exit, which blocks until the output is
+        read; a plain waitpid deadlocks once the pty buffer is full (small on macOS)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                return status
+            ready, _, _ = select.select([self.fd], [], [], 0.1)
+            if ready:
+                try:
+                    self.output += os.read(self.fd, 65536)
+                except OSError:
+                    pass
+        self.fail(f"popup did not exit; output tail={self.output[-400:]!r}")
+
     def send(self, keys):
         os.write(self.fd, keys.encode())
 
@@ -131,7 +171,7 @@ class PopupSmokeTest(unittest.TestCase):
         self.send("kT")  # clear codex's ticket, keeping its private state
         self.read_until(lambda: ["state", "private", second, "in-progress", "--clear-ticket"] in self.fake.calls())
         self.send("q")
-        _, status = os.waitpid(self.pid, 0)
+        status = self.wait_exit()
         self.assertEqual(os.waitstatus_to_exitcode(status), 0)
         data = {m["id"]: m for m in self.fake.data()["messages"]}
         self.assertEqual((data[first]["public_state"], data[first]["private_state"], data[first]["ticket_id"]),
@@ -141,7 +181,7 @@ class PopupSmokeTest(unittest.TestCase):
     def test_paste_ref_types_it_into_the_prompt_and_closes(self):
         self.read_until(lambda: b"alice" in self.output)
         self.send("ji")
-        _, status = os.waitpid(self.pid, 0)
+        status = self.wait_exit()
         self.assertEqual(os.waitstatus_to_exitcode(status), 0)
         self.assertEqual(self.fake.herdr_calls(), [["pane", "send-text", "w1:p1", "nostr:nevent1" + "1" * 20 + " "]])
         self.assertNotIn(["message", "open", "1" * 64], self.fake.calls())
@@ -159,7 +199,7 @@ class PopupWithoutPromptTest(PopupSmokeTest):
         self.read_until(lambda: b"No prompt pane known" in self.output)
         self.assertEqual(self.fake.herdr_calls(), [])
         self.send("q")
-        _, status = os.waitpid(self.pid, 0)
+        status = self.wait_exit()
         self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
 

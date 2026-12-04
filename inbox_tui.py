@@ -142,6 +142,12 @@ def entry_lines(message, width):
     states = f"  PUBLIC: {state_label(message.get('public_state')):<12} PRIVATE: {state_label(message.get('private_state'))}"
     if message.get("ticket_id"):
         states += f"   {core.printable(message['ticket_id'], 64)}"
+    if message.get("handled_by"):
+        # Shown only: nostr-agent's handling marker is set by whoever took the
+        # message over, never by opening it here. Its space is reserved (up to
+        # half the line), so a long ticket is clipped before the handler is.
+        handler = clip(f"   → {core.printable(message['handled_by'], 64)}", max(width // 2, 5))
+        states = clip(states, width - display_width(handler)) + handler
     return [clip(first, width), second, clip(states, width)]
 
 
@@ -160,6 +166,9 @@ def detail_lines(message, width):
         state += f"   Ticket: {core.printable(message['ticket_id'], 64)}"
     header.append(state)
     lines = [clip(line, width) for line in header]
+    if message.get("handled_by"):
+        # Its own line, wrapped rather than clipped, so a long ticket never hides it.
+        lines.extend(wrap("Handled by: " + core.printable(message["handled_by"], 64), width))
     if message.get("ref"):
         # Wrapped rather than clipped, so it can still be copied by hand.
         lines.extend(wrap("Ref: " + core.printable(message["ref"]), width))

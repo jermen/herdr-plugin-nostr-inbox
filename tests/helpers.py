@@ -16,7 +16,8 @@ SELF = "c" * 64
 
 
 def message(message_id, sender=ALICE, content="Restart db02", created_at=1790000000, direction="in",
-            public_state="unread", private_state=None, ticket_id=None, alias="alice", subject=None):
+            public_state="unread", private_state=None, ticket_id=None, alias="alice", subject=None,
+            handled_by=None):
     return {
         "id": message_id,
         "ref": "nostr:nevent1" + message_id[:20],
@@ -33,6 +34,7 @@ def message(message_id, sender=ALICE, content="Restart db02", created_at=1790000
         "public_state": public_state,
         "private_state": private_state,
         "ticket_id": ticket_id,
+        "handled_by": handled_by,
     }
 
 
