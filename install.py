@@ -68,13 +68,18 @@ def key_block(key):
     )
 
 
-def bar_block(command, interval, timeout):
+def bar_block(command, interval, timeout, others=("", "")):
+    """Our block; others are the (before, after) entries other plugins added to
+    the array, kept on their side of ours."""
     start, end = BAR_BLOCK
+    before, after = others
     return (
         f"{start}\n"
         "tab_bar_right = [\n"
+        f"{before}"
         f'  {{ type = "command", command = {toml_string(command)}, '
         f"interval_seconds = {interval}, timeout_seconds = {timeout} }},\n"
+        f"{after}"
         "]\n"
         f"{end}\n"
     )
@@ -95,7 +100,52 @@ def remove_block(text, block):
     return "".join(kept)
 
 
-def strip_managed(text):
+BAR_STARTS = {BAR_BLOCK[0]} | {b[0] for b in LEGACY_BLOCKS if "tab bar" in b[0]}
+BAR_ENDS = {BAR_BLOCK[1]} | {b[1] for b in LEGACY_BLOCKS if "tab bar" in b[1]}
+
+
+def other_entries(text):
+    """Entries other plugins added to our tab_bar_right array, each between its own
+    matching '# >>> NAME' and '# <<< NAME' marker lines (one TOML array can't be split
+    between blocks), as (before ours, after ours), markers included. Unbalanced or
+    mismatched markers are refused: guessing where an entry ends could take the
+    array's closing bracket with it."""
+    sides, side, stack, inside = ["", ""], 0, [], False
+    for line in text.splitlines(keepends=True):
+        mark = line.strip()
+        if not inside:
+            inside = mark in BAR_STARTS
+            continue
+        if mark in BAR_ENDS and not stack:
+            inside = False
+        elif mark.startswith("# >>> "):
+            stack.append(mark[6:].strip())
+            sides[side] += line
+        elif mark.startswith("# <<< "):
+            if not stack or stack.pop() != mark[6:].strip():
+                raise InstallError(f"'{mark}' does not close the marker before it in the tab bar block; fix the config by hand")
+            sides[side] += line
+        elif stack:
+            sides[side] += line
+        elif mark.startswith("{"):
+            side = 1  # our own entry
+    if stack:
+        raise InstallError(f"'# >>> {stack[-1]}' in the tab bar block is never closed; fix the config by hand")
+    return tuple(sides)
+
+
+def strip_managed(text, keep_others=True):
+    """The config without our blocks. Other plugins' entries in our tab_bar_right
+    array stay, in a plain array in place of our block, unless keep_others is off."""
+    others = "".join(other_entries(text)) if keep_others else ""
+    if others:
+        lines, out, inside = text.splitlines(keepends=True), [], False
+        for line in lines:
+            if line.strip() in BAR_STARTS and not inside:
+                out.append("tab_bar_right = [\n" + others + "]\n")
+                inside = True
+            out.append(line)
+        text = "".join(out)
     for block in (KEY_BLOCK, BAR_BLOCK, *LEGACY_BLOCKS):
         text = remove_block(text, block)
     return text
@@ -120,7 +170,8 @@ def candidate(text, key="prefix+m", command=None, interval=120, timeout=60):
     """The config with both managed blocks (re)inserted; refuses to touch
     settings it does not own."""
     command = command or status_command()
-    text = strip_managed(text)
+    others = other_entries(text)
+    text = strip_managed(text, keep_others=False)
     # Trailing blank lines are normalized so that reinstalling is idempotent.
     text = text.rstrip("\n") + "\n" if text.strip() else ""
     try:
@@ -139,15 +190,18 @@ def candidate(text, key="prefix+m", command=None, interval=120, timeout=60):
     header = next((i for i, line in enumerate(lines) if line.split("#", 1)[0].strip() == "[ui]"), None)
     if header is None:
         # A [ui] header after [ui.*] sub-tables is valid TOML.
-        text += ("\n" if text else "") + "[ui]\n" + bar_block(command, interval, timeout)
+        text += ("\n" if text else "") + "[ui]\n" + bar_block(command, interval, timeout, others)
     else:
-        lines.insert(header + 1, bar_block(command, interval, timeout))
+        lines.insert(header + 1, bar_block(command, interval, timeout, others))
         text = "".join(lines)
     text += "\n" + key_block(key)
 
-    result = tomllib.loads(text)
+    try:
+        result = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as err:
+        raise InstallError(f"the generated config is not valid TOML ({err}); not writing it") from err
     entries = result.get("ui", {}).get("tab_bar_right", [])
-    if not entries or entries[-1].get("command") != command:
+    if not any(isinstance(e, dict) and e.get("command") == command for e in entries):
         raise InstallError("the generated config does not contain the status entry; not writing it")
     if not any(c.get("command") == f"{PLUGIN_ID}.open" for c in result.get("keys", {}).get("command", [])):
         raise InstallError("the generated config does not contain the key binding; not writing it")
@@ -259,6 +313,10 @@ def uninstall(args):
     path = herdr_config_path(args.config)
     before = path.read_text(encoding="utf-8") if path.exists() else ""
     after = strip_managed(before)
+    try:
+        tomllib.loads(after)
+    except tomllib.TOMLDecodeError as err:
+        raise InstallError(f"the config without the managed blocks would not be valid TOML ({err}); not writing it") from err
     show_diff(path, before, after)
     if args.dry_run:
         print("dry run: nothing changed")

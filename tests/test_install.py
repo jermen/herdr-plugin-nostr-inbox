@@ -53,6 +53,53 @@ class CandidateTest(unittest.TestCase):
         self.assertEqual(parsed["ui"]["agent_panel_sort"], "priority")
         self.assertNotIn("nostr-index", install.strip_managed(old))
 
+    def test_keeps_entries_other_plugins_added_to_the_array(self):
+        other = ('  # >>> desks tab bar entry\n'
+                 '  { type = "command", command = "python3 /x/desks.py tabbar", interval_seconds = 10, timeout_seconds = 5 },\n'
+                 '  # <<< desks tab bar entry\n')
+        once = apply('[ui]\nagent_panel_sort = "priority"\n')
+        shared = once.replace("tab_bar_right = [\n", "tab_bar_right = [\n" + other, 1)
+        again = apply(shared)
+        self.assertEqual(again, shared)  # reinstalling keeps it, in place
+        commands = [e["command"] for e in tomllib.loads(again)["ui"]["tab_bar_right"]]
+        self.assertEqual(commands, ["python3 /x/desks.py tabbar", COMMAND])
+        removed = install.strip_managed(again)  # uninstalling leaves it in a plain array
+        self.assertNotIn("nostr-inbox", removed)
+        self.assertIn("# >>> desks tab bar entry", removed)
+        self.assertEqual([e["command"] for e in tomllib.loads(removed)["ui"]["tab_bar_right"]],
+                         ["python3 /x/desks.py tabbar"])
+
+    def test_keeps_other_entries_on_their_side_of_ours(self):
+        def entry(name, comma=","):
+            return (f"  # >>> {name} tab bar entry\n"
+                    f'  {{ type = "command", command = "{name}", interval_seconds = 10, timeout_seconds = 5 }}{comma}\n'
+                    f"  # <<< {name} tab bar entry\n")
+        once = apply('[ui]\nagent_panel_sort = "priority"\n')
+        ours = next(line for line in once.splitlines(keepends=True) if COMMAND.split()[0] in line)
+        # The last entry has no trailing comma, which TOML allows.
+        shared = once.replace(ours, entry("first") + ours + entry("last", comma=""), 1)
+        self.assertEqual([e["command"] for e in tomllib.loads(shared)["ui"]["tab_bar_right"]],
+                         ["first", COMMAND, "last"])
+        again = apply(shared)
+        self.assertEqual(again, shared)  # order kept, and idempotent
+        self.assertEqual(apply(again), again)
+        removed = install.strip_managed(again)
+        self.assertEqual([e["command"] for e in tomllib.loads(removed)["ui"]["tab_bar_right"]],
+                         ["first", "last"])
+
+    def test_refuses_unbalanced_or_mismatched_markers(self):
+        once = apply('[ui]\nagent_panel_sort = "priority"\n')
+        ours = next(line for line in once.splitlines(keepends=True) if COMMAND.split()[0] in line)
+        entry = '  { type = "command", command = "x", interval_seconds = 10, timeout_seconds = 5 },\n'
+        unclosed = once.replace(ours, "  # >>> desks tab bar entry\n" + entry + ours, 1)
+        mismatched = once.replace(ours, "  # >>> desks tab bar entry\n" + entry + "  # <<< other entry\n" + ours, 1)
+        for text in (unclosed, mismatched):
+            tomllib.loads(text)  # the markers are comments: the config itself is valid
+            with self.assertRaisesRegex(install.InstallError, "fix the config by hand"):
+                apply(text)
+            with self.assertRaisesRegex(install.InstallError, "fix the config by hand"):
+                install.strip_managed(text)
+
     def test_adds_ui_table_after_existing_sub_tables(self):
         before = "[ui.sidebar.agents]\nrow_gap = 0\n"
         parsed = tomllib.loads(apply(before))
@@ -106,6 +153,25 @@ class InstalledCheckoutTest(unittest.TestCase):
         calls = self.run_install(None)
         self.assertEqual(calls, [("server", "reload-config")])
 
+
+    def test_uninstall_refuses_and_leaves_the_config_untouched(self):
+        once = apply('[ui]\nagent_panel_sort = "priority"\n')
+        ours = next(line for line in once.splitlines(keepends=True) if COMMAND.split()[0] in line)
+        unclosed = once.replace(ours, "  # >>> desks tab bar entry\n" + ours, 1)
+        for text, invalid_result in ((unclosed, False), (once, True)):
+            with tempfile.TemporaryDirectory() as directory:
+                config = Path(directory) / "config.toml"
+                config.write_text(text)
+                strip = (lambda t: install.remove_block(t, install.KEY_BLOCK) + "[ui\n") if invalid_result \
+                    else install.strip_managed
+                with mock.patch.object(install, "strip_managed", strip), \
+                        mock.patch.object(install, "herdr") as herdr, \
+                        mock.patch.object(install, "backup_root", return_value=Path(directory) / "backups"), \
+                        mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+                    self.assertEqual(install.main(["--uninstall", "--no-link", "--config", str(config)]), 1)
+                self.assertEqual(config.read_text(), text)
+                self.assertFalse((Path(directory) / "backups").exists())
+                herdr.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
