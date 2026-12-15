@@ -1,5 +1,7 @@
 # Herdr Nostr Inbox
 
+> **Using the new Herdr (Herdr App + herdr-core)?** This plugin is for the terminal Herdr 0.9.x. Its successor for Herdr App is [herdr-mod-nostr-inbox](https://github.com/jermen/herdr-mod-nostr-inbox): a Messages block below Agents in the sidebar, with the same public and private message states.
+
 Nostr messages in Herdr — an unread count in the tab bar, an inbox popup on
 `prefix+m`, and the two message-state dimensions of
 [`nostr-agent`](https://github.com/jermen/nostr-agent-comms). Python 3.9+
